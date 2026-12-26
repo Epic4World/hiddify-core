@@ -1,0 +1,219 @@
+name: EPIC core build
+
+# Builds the fixed v6.2.1 core (hiddify/hiddify-core#280: a server renamed in the panel
+# keeps its old name after a subscription update) for Android and Windows and publishes
+# the two tarballs the app downloads. The workflow lives on the fork only.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag for the fixed core (v6.2.1-epic.N)"
+        required: true
+        default: "v6.2.1-epic.1"
+      publish:
+        description: "Publish hiddify-lib-android.tar.gz and hiddify-lib-windows-amd64.tar.gz as a GitHub release"
+        type: boolean
+        default: true
+
+env:
+  CHANNEL: prod
+  IS_GITHUB_ACTIONS: 1
+
+jobs:
+  unit:
+    name: stable-tag tests (v2/config)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+      - name: TestStableProxyTags
+        run: |
+          set -euo pipefail
+          tags="$(make -s print-COMMON_TAGS)"
+          go test -tags "$tags" -ldflags=-checklinkname=0 ./v2/config/ -run 'TestStableProxyTags' -v
+
+  test:
+    name: all Go tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+      - name: make test
+        run: make test
+
+  android:
+    name: hiddify-lib-android
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+      - name: Version string
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          sb="$(cd hiddify-sing-box && go run ./cmd/internal/read_tag --nightly 2>/dev/null | tail -n 1)" || sb=""
+          [ -n "$sb" ] || sb="$TAG"
+          echo "CODE_VERSION=-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=${TAG} -X github.com/sagernet/sing-box/constant.Version=${sb}" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          # absent on the fork: empty means no encrypted configs / embedded Psiphon here
+          HIDDIFY_PRIVATE_KEY: ${{ secrets.HIDDIFY_PRIVATE_KEY }}
+          PSIPHON_CONFIG: ${{ secrets.PSIPHON_CONFIG }}
+          DIAGNOSTICS_PUBLIC_KEY: ${{ secrets.DIAGNOSTICS_PUBLIC_KEY }}
+        run: make android
+      - name: Package
+        working-directory: bin
+        run: |
+          set -euo pipefail
+          ls -la
+          test -s hiddify-core.aar
+          files=$(find . \( -name "hiddify-core.aar" -o -name "webui" \))
+          tar -czvf hiddify-lib-android.tar.gz $files
+          sha256sum hiddify-lib-android.tar.gz | tee hiddify-lib-android.tar.gz.sha256
+          tar -tzvf hiddify-lib-android.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-lib-android
+          path: |
+            bin/hiddify-lib-android.tar.gz
+            bin/hiddify-lib-android.tar.gz.sha256
+          retention-days: 7
+          overwrite: true
+
+  windows:
+    name: hiddify-lib-windows-amd64
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+      - uses: egor-tensin/setup-mingw@v2
+        with:
+          platform: x64
+      - name: Version string
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          sb="$(cd hiddify-sing-box && go run ./cmd/internal/read_tag --nightly 2>/dev/null | tail -n 1)" || sb=""
+          [ -n "$sb" ] || sb="$TAG"
+          echo "CODE_VERSION=-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=${TAG} -X github.com/sagernet/sing-box/constant.Version=${sb}" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          HIDDIFY_PRIVATE_KEY: ${{ secrets.HIDDIFY_PRIVATE_KEY }}
+          PSIPHON_CONFIG: ${{ secrets.PSIPHON_CONFIG }}
+          DIAGNOSTICS_PUBLIC_KEY: ${{ secrets.DIAGNOSTICS_PUBLIC_KEY }}
+        run: make windows-amd64
+      - name: Package
+        working-directory: bin
+        run: |
+          set -euo pipefail
+          ls -la
+          for f in hiddify-core.dll libcronet.dll HiddifyCore.exe HiddifyAdmin.exe HiddifyCoreEngine.exe; do
+            test -s "$f" || { echo "::error::bin/$f missing"; exit 1; }
+          done
+          files=$(find . \( -name "hiddify-core.dll" -o -name "libcronet.dll" -o -name "HiddifyCore.exe" -o -name "HiddifyAdmin.exe" -o -name "HiddifyCoreEngine.exe" \))
+          tar -czvf hiddify-lib-windows-amd64.tar.gz $files
+          sha256sum hiddify-lib-windows-amd64.tar.gz | tee hiddify-lib-windows-amd64.tar.gz.sha256
+          tar -tzvf hiddify-lib-windows-amd64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-lib-windows-amd64
+          path: |
+            bin/hiddify-lib-windows-amd64.tar.gz
+            bin/hiddify-lib-windows-amd64.tar.gz.sha256
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: core release
+    runs-on: ubuntu-latest
+    needs: [unit, test, android, windows]
+    if: ${{ inputs.publish }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hiddify-lib-android
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: hiddify-lib-windows-amd64
+          path: dist
+      - name: Publish the core release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for f in hiddify-lib-android.tar.gz hiddify-lib-windows-amd64.tar.gz; do
+            test -s "dist/$f" || { echo "::error::missing dist/$f"; exit 1; }
+          done
+          cat > notes.md <<'MD'
+          **EPIC World core** built from hiddify-core `v6.2.1` plus the server-name fix in
+          [hiddify/hiddify-core#280](https://github.com/hiddify/hiddify-core/pull/280)
+          (also on the fork: `Epic4World/hiddify-core` branch `fix/stable-tags-kept-on-rename`).
+          A proxy renamed in the central panel now gets its new name on the next subscription
+          update on Android and Windows.
+
+          - `hiddify-lib-android.tar.gz` — `hiddify-core.aar`
+          - `hiddify-lib-windows-amd64.tar.gz` — `hiddify-core.dll`, `libcronet.dll`, `HiddifyCore.exe`, `HiddifyAdmin.exe`, `HiddifyCoreEngine.exe`
+
+          Each has a `.sha256` file next to it.
+
+          Built on the fork without upstream's secrets: configs encrypted for the official app
+          and the embedded Psiphon config are not available in this core; diagnostics reports
+          are not encrypted to upstream's key.
+          MD
+          gh release create "$TAG" \
+            dist/hiddify-lib-android.tar.gz dist/hiddify-lib-android.tar.gz.sha256 \
+            dist/hiddify-lib-windows-amd64.tar.gz dist/hiddify-lib-windows-amd64.tar.gz.sha256 \
+            --target "$GITHUB_SHA" \
+            --title "EPIC World core $TAG" \
+            --notes-file notes.md \
+            --latest
+          gh release view "$TAG" --json assets --jq '.assets[].name'
