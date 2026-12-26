@@ -188,8 +188,8 @@ func TestChainProfileReferences(t *testing.T) {
 // The filters and the stable tags follow a handshake_detour as they do a detour.
 func TestHandshakeDetourIsAReference(t *testing.T) {
 	ctx := libbox.BaseContext(nil)
-	const profile = `{"outbounds":[{"type":"socks","tag":"helper","server":"203.0.113.1","server_port":1080},
-		{"type":"masque","tag":"tunnel","handshake_detour":"helper"},{"type":"socks","tag":"other","server":"203.0.113.2","server_port":1080}]}`
+	const profile = `{"outbounds":[{"type":"socks","tag":"helper § 0","server":"203.0.113.1","server_port":1080},
+		{"type":"masque","tag":"tunnel § 1","handshake_detour":"helper § 0"},{"type":"socks","tag":"other § 2","server":"203.0.113.2","server_port":1080}]}`
 	input, err := ReadSingOptions(ctx, &ReadOptions{Content: profile})
 	if err != nil {
 		t.Fatal(err)
@@ -198,19 +198,19 @@ func TestHandshakeDetourIsAReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the profile had three more links before them: the same proxies were numbered higher
+	before := map[string]string{"helper § 0": "helper § 5", "tunnel § 1": "tunnel § 6", "other § 2": "other § 7"}
 	for i := range items {
-		if items[i].Tag == "helper" {
-			items[i].Tag = "helper before"
-		}
+		items[i].Tag = before[items[i].Tag]
 	}
-	if _, renamed, err := StableProxyTags(ctx, input, items); err != nil || renamed != 1 {
+	if _, renamed, err := StableProxyTags(ctx, input, items); err != nil || renamed != 3 {
 		t.Fatal(renamed, err)
 	}
-	if got := input.Outbounds[1].Options.(*option.MASQUEOutboundOptions).HandshakeDetour; got != "helper before" {
+	if got := input.Outbounds[1].Options.(*option.MASQUEOutboundOptions).HandshakeDetour; got != "helper § 5" {
 		t.Errorf("handshake_detour is %q after its helper was renamed", got)
 	}
-	KeepOnlyProxies(ctx, input, map[string]bool{"tunnel": true})
-	if tags := UserProxyTags(input); !slices.Equal(tags, []string{"helper before", "tunnel"}) {
+	KeepOnlyProxies(ctx, input, map[string]bool{"tunnel § 6": true})
+	if tags := UserProxyTags(input); !slices.Equal(tags, []string{"helper § 5", "tunnel § 6"}) {
 		t.Errorf("kept %q", tags)
 	}
 }

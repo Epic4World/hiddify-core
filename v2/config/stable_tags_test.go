@@ -2,7 +2,9 @@ package config
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sagernet/sing-box/experimental/libbox"
@@ -134,4 +136,55 @@ func TestStableProxyTagsKeepTheNewNameOfARenamedProxy(t *testing.T) {
 	require.Equal(t, 0, renamed)
 	require.Equal(t, []string{"New § 0"}, tagsOf(input))
 	require.Equal(t, []string{"New § 0"}, itemTags(items))
+}
+
+// subscriptionOptions parses a subscription as the panel serves it: its share links in base64.
+func subscriptionOptions(t *testing.T, ctx context.Context, links ...string) *option.Options {
+	t.Helper()
+	content := base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))
+	options, err := ParseConfig(ctx, &ReadOptions{Content: content}, false, DefaultHiddifyOptions(), false)
+	require.NoError(t, err)
+	return options
+}
+
+// A base64 subscription of vless and vmess share links, as a panel sends it: ray2sing numbers the
+// links by position ("Germany § 0"). The panel renamed Germany to Frankfurt and nothing else in
+// the subscription changed; the update must show Frankfurt, not rename it back to Germany.
+func TestStableProxyTagsKeepTheNameAPanelGaveASubscriptionProxy(t *testing.T) {
+	ctx := libbox.BaseContext(nil)
+	const (
+		vlessGermany   = "vless://8b1c3d2e-9f00-4a5b-8c7d-6e5f4a3b2c1d@a.example.com:443?security=tls&sni=a.example.com&type=tcp#Germany"
+		vlessFrankfurt = "vless://8b1c3d2e-9f00-4a5b-8c7d-6e5f4a3b2c1d@a.example.com:443?security=tls&sni=a.example.com&type=tcp#Frankfurt"
+	)
+	vmess := "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"v":"2","ps":"Netherlands","add":"b.example.com","port":"443","id":"8b1c3d2e-9f00-4a5b-8c7d-6e5f4a3b2c1d","aid":"0","net":"ws","type":"none","host":"b.example.com","path":"/ws","tls":"tls"}`))
+	previous := subscriptionOptions(t, ctx, vlessGermany, vmess)
+	require.Equal(t, []string{"Germany § 0", "Netherlands § 1"}, tagsOf(previous))
+
+	input := subscriptionOptions(t, ctx, vlessFrankfurt, vmess)
+	items, renamed, err := StableProxyTags(ctx, input, previousItems(t, ctx, previous))
+	require.NoError(t, err)
+	require.Equal(t, 0, renamed, "the renamed proxy and the unchanged one keep the tags of the new subscription")
+	require.Equal(t, []string{"Frankfurt § 0", "Netherlands § 1"}, tagsOf(input))
+	require.Equal(t, []string{"Frankfurt § 0", "Netherlands § 1"}, itemTags(items))
+
+	// the next update starts from the new name too
+	next := subscriptionOptions(t, ctx, vlessFrankfurt, vmess)
+	_, renamed, err = StableProxyTags(ctx, next, items)
+	require.NoError(t, err)
+	require.Equal(t, 0, renamed)
+	require.Equal(t, []string{"Frankfurt § 0", "Netherlands § 1"}, tagsOf(next))
+}
+
+// A profile whose proxies have plain tags (a full sing-box config, a panel's own tags, a
+// §default§ mark or a chain link's suffix, none of them numbered): the name is part of the
+// proxy in the key too, so a renamed server keeps its new name.
+func TestStableProxyTagsKeepTheNewNameOfPlainTaggedProxies(t *testing.T) {
+	ctx := libbox.BaseContext(nil)
+	previous := parseOptions(t, ctx, `{"outbounds": [`+ss("Germany", "a.example.com", 443)+", "+ss("Netherlands §default§", "b.example.com", 443)+", "+ss("Chain § 🔒 Extra Security · Profile", "c.example.com", 443)+`]}`)
+	input := parseOptions(t, ctx, `{"outbounds": [`+ss("Frankfurt", "a.example.com", 443)+", "+ss("Holland §default§", "b.example.com", 443)+", "+ss("Chain § 🔒 Extra Security · Profile", "c.example.com", 443)+`]}`)
+	items, renamed, err := StableProxyTags(ctx, input, previousItems(t, ctx, previous))
+	require.NoError(t, err)
+	require.Equal(t, 0, renamed, "renamed proxies are not renamed back; the unchanged chain link keeps its tag")
+	require.Equal(t, []string{"Frankfurt", "Holland §default§", "Chain § 🔒 Extra Security · Profile"}, tagsOf(input))
+	require.Equal(t, []string{"Frankfurt", "Holland §default§", "Chain § 🔒 Extra Security · Profile"}, itemTags(items))
 }
