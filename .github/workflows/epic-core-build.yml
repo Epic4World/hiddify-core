@@ -33,11 +33,11 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: false
-      - name: TestStableProxyTags
+      - name: Stable tag tests
         run: |
           set -euo pipefail
           tags="$(make -s print-COMMON_TAGS)"
-          go test -tags "$tags" -ldflags=-checklinkname=0 ./v2/config/ -run 'TestStableProxyTags' -v
+          go test -tags "$tags" -ldflags=-checklinkname=0 ./v2/config/ -run 'TestStableProxyTags|TestHandshakeDetourIsAReference' -v
 
   test:
     name: all Go tests
